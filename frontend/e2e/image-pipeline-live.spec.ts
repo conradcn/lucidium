@@ -44,6 +44,7 @@
 
 import path from "node:path";
 import { existsSync, readFileSync, statSync } from "node:fs";
+import os from "node:os";
 
 import { _electron as electron, expect, test } from "@playwright/test";
 
@@ -257,11 +258,12 @@ test.describe("Renderer round-trip — real PNG on disk, real Electron", () => {
   test("path with spaces and unicode survives the asset URL round-trip", async () => {
     // Regression hedge: real save folders sometimes contain unicode
     // (player chose a non-ASCII name) or spaces. The asset protocol
-    // must percent-decode correctly.
+    // must percent-decode correctly. The file sits under
+    // ``<app-data>/saves`` because the protocol handler refuses
+    // anything outside the app's asset roots.
     const fs = await import("node:fs/promises");
-    const tempDir = path.join(repoRoot, "test-results", "image-pipeline-paths");
-    await fs.mkdir(tempDir, { recursive: true });
-    const fancyDir = path.join(tempDir, "saves with spaces 試");
+    const appData = await fs.mkdtemp(path.join(os.tmpdir(), "lucidium-e2e-"));
+    const fancyDir = path.join(appData, "saves", "saves with spaces 試");
     await fs.mkdir(fancyDir, { recursive: true });
     const target = path.join(fancyDir, "portrait.png");
     await fs.copyFile(dreamGuidePng, target);
@@ -269,7 +271,12 @@ test.describe("Renderer round-trip — real PNG on disk, real Electron", () => {
     const electronApp = await electron.launch({
       args: [electronMain, "--skip-warning"],
       cwd: path.join(repoRoot, "frontend"),
-      env: { ...process.env, LUCIDIUM_LOAD_DIST: "1", LUCIDIUM_SKIP_BACKEND: "1" },
+      env: {
+        ...process.env,
+        LUCIDIUM_LOAD_DIST: "1",
+        LUCIDIUM_SKIP_BACKEND: "1",
+        LUCIDIUM_APP_DATA: appData,
+      },
       timeout: 60_000,
     });
     try {
@@ -296,6 +303,7 @@ test.describe("Renderer round-trip — real PNG on disk, real Electron", () => {
       );
     } finally {
       await electronApp.close();
+      await fs.rm(appData, { recursive: true, force: true });
     }
   });
 });
@@ -623,6 +631,9 @@ function buildPortraitDeliveryScript(portraitPath: string): string {
     typewriter_speed_chars_per_sec: 1000,
     prompt_history_clamp_chars: 12000,
     concurrency: { llm_max_in_flight: 4, image_max_in_flight: 2 },
+    // Without this the first settings payload routes the renderer to
+    // the first-time setup wizard instead of the main view.
+    first_time_setup_complete: true,
   };
   return `
 (() => {

@@ -133,7 +133,7 @@ test.describe("Image pipeline (real Electron, lucidium-asset protocol)", () => {
     }
   });
 
-  test("interview shows dream guide and white room when paths are set", async () => {
+  test("interview shows the preview background and portrait when paths are set", async () => {
     const electronApp = await electron.launch({
       args: [electronMain, "--skip-warning"],
       cwd: path.join(repoRoot, "frontend"),
@@ -178,12 +178,15 @@ test.describe("Image pipeline (real Electron, lucidium-asset protocol)", () => {
       await window.waitForLoadState("domcontentloaded");
       await expect(window.getByTestId("start-screen")).toBeVisible({ timeout: 15_000 });
 
-      // Click into the interview, then push an interview-snapshot
-      // patch directly through the mock WS as if the backend sent the
-      // bundled paths.
+      // Click into the interview, then push the preview paths through
+      // the mock WS as the backend does once its renders finish. They
+      // replace the cycling menu carousel behind the interview. Wait
+      // for the interview to mount before pushing: it discards its
+      // snapshot on mount.
       await window.getByRole("button", { name: "New Game" }).click();
+      await expect(window.getByTestId("interview-loading")).toBeVisible();
       await window.evaluate(
-        ({ dreamGuide, whiteRoom }: { dreamGuide: string; whiteRoom: string }) => {
+        ({ background, portrait }: { background: string; portrait: string }) => {
           const w = window as unknown as {
             __lucidium?: { pushFromServer: (e: unknown) => void };
           };
@@ -191,53 +194,49 @@ test.describe("Image pipeline (real Electron, lucidium-asset protocol)", () => {
             type: "s2c/state/patch",
             payload: {
               ops: [
-                { op: "replace", path: "/interview/dream_guide_image_path", value: dreamGuide },
-                { op: "replace", path: "/interview/white_room_image_path", value: whiteRoom },
-                {
-                  op: "replace",
-                  path: "/interview/setting_options",
-                  value: ["stone harbor", "neon city"],
-                },
+                { op: "replace", path: "/interview/preview_background_path", value: background },
+                { op: "replace", path: "/interview/pc_portrait_path", value: portrait },
               ],
             },
           });
         },
-        { dreamGuide: dreamGuidePng, whiteRoom: whiteRoomPng },
+        { background: whiteRoomPng, portrait: dreamGuidePng },
       );
 
-      const guide = window.getByTestId("interview-dream-guide");
-      const room = window.getByTestId("interview-white-room");
-      await expect(guide).toBeVisible({ timeout: 5_000 });
-      await expect(room).toBeAttached({ timeout: 5_000 });
-
-      // The dream-guide <img> must actually decode — the same kind
-      // of regression as #9 would surface here as naturalWidth=0.
-      const guideState = await guide.evaluate((node) => {
-        const img = node as HTMLImageElement;
-        return {
-          src: img.src,
-          complete: img.complete,
-          naturalWidth: img.naturalWidth,
-        };
-      });
-      expect(guideState.src).toContain("lucidium-asset://");
-      // Wait for decode if still loading.
-      await window.waitForFunction(
-        (testId) => {
-          const img = document.querySelector(
-            `[data-testid="${testId}"]`,
-          ) as HTMLImageElement | null;
-          return Boolean(img && img.complete && img.naturalWidth > 0);
-        },
-        "interview-dream-guide",
-        { timeout: 10_000 },
+      const portrait = window.locator(
+        '[data-testid="start-guide-stack"] img[data-slug="preview"]',
       );
-      const finalGuide = await guide.evaluate((node) => {
-        const img = node as HTMLImageElement;
-        return { complete: img.complete, naturalWidth: img.naturalWidth };
+      const backdrop = window.locator(
+        '[data-testid="start-bg-stack"] [data-slug="preview"]',
+      );
+      await expect(portrait).toBeVisible({ timeout: 5_000 });
+      await expect(backdrop).toBeAttached({ timeout: 5_000 });
+
+      // The portrait must come from disk through the custom protocol
+      // and actually decode, not just mount with the right URL.
+      await expect(portrait).toHaveAttribute(
+        "src",
+        /^lucidium-asset:\/\/.*dream_guide\.png$/,
+      );
+      await expect
+        .poll(
+          () => portrait.evaluate((node) => (node as HTMLImageElement).naturalWidth),
+          { timeout: 10_000 },
+        )
+        .toBeGreaterThan(0);
+
+      // The backdrop is a CSS background, which fails silently, so
+      // load the URL the renderer produced and check that it decodes.
+      const backdropState = await backdrop.evaluate(async (node) => {
+        const css = (node as HTMLElement).style.backgroundImage;
+        const url = /^url\("(.+)"\)$/.exec(css)?.[1] ?? "";
+        const img = new Image();
+        img.src = url;
+        await img.decode();
+        return { url, naturalWidth: img.naturalWidth };
       });
-      expect(finalGuide.complete).toBe(true);
-      expect(finalGuide.naturalWidth).toBeGreaterThan(0);
+      expect(backdropState.url).toMatch(/^lucidium-asset:\/\/.*white_room\.png$/);
+      expect(backdropState.naturalWidth).toBeGreaterThan(0);
     } finally {
       await electronApp.close();
     }
